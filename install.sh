@@ -1,7 +1,6 @@
 #!/bin/bash
 set -e
 
-# === 请修改为你的 GitHub 仓库信息 ===
 REPO_PATH="hpain/oci-net-cli"
 BRANCH="main"
 REPO_RAW="https://raw.githubusercontent.com/${REPO_PATH}/${BRANCH}"
@@ -125,11 +124,20 @@ MemoryMax=320M
 WantedBy=multi-user.target
 EOF
 
-echo ">>> [5/5] 启动双内核服务..."
+echo ">>> [5/5] 启动双内核服务并检测 BBR 状态..."
 python3 /etc/netctl/engine.py rebuild
 systemctl daemon-reload
 systemctl enable --now xray sing-box
 
+CC_ALGO=$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null)
+QDISC_ALGO=$(sysctl -n net.core.default_qdisc 2>/dev/null)
+if [ "$CC_ALGO" = "bbr" ] && [ "$QDISC_ALGO" = "fq" ]; then
+  BBR_STATUS="\033[32m已开启 (算法: ${CC_ALGO}, 队列: ${QDISC_ALGO})\033[0m"
+else
+  BBR_STATUS="\033[31m未完整开启 (算法: ${CC_ALGO:-未知}, 队列: ${QDISC_ALGO:-未知})\033[0m"
+fi
+
 echo "=========================================================="
+echo -e " BBR 加速状态: ${BBR_STATUS}"
 echo " 安装成功！随时在终端输入 netctl 进入管理界面"
 echo "=========================================================="

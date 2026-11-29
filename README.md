@@ -9,5 +9,5 @@
 
 ## 一键部署
 ```bash
-sudo bash -c "$(curl -fsSL [https://raw.githubusercontent.com/hpain/oci-net-cli/main/install.sh](https://raw.githubusercontent.com/hpain/oci-net-cli/main/install.sh))"
+sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/hpain/oci-net-cli/main/install.sh)"
 ```

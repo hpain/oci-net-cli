@@ -56,7 +56,7 @@ def apply_socks_outbounds(data, xray_cfg=None, sb_cfg=None):
                 rules = [r for r in rules if r.get("outboundTag") != tag]
                 rules.insert(0, {
                     "type": "field",
-                    "domain": s.get("domains", ["geosite:openai", "geosite:netflix", "geosite:google", "domain:ipinfo.io"]),
+                    "domain": s.get("domains", ["domain:muse.ai", "geosite:openai", "geosite:netflix", "geosite:google", "domain:ipinfo.io"]),
                     "outboundTag": tag
                 })
         xray_cfg["outbounds"] = outs
@@ -79,7 +79,7 @@ def apply_socks_outbounds(data, xray_cfg=None, sb_cfg=None):
                      .replace("geosite:openai", "openai.com")
                      .replace("geosite:netflix", "netflix.com")
                      .replace("geosite:google", "google.com")
-                    for d in s.get("domains", ["openai.com", "chatgpt.com", "netflix.com", "google.com", "ipinfo.io"])
+                    for d in s.get("domains", ["muse.ai", "openai.com", "chatgpt.com", "netflix.com", "google.com", "ipinfo.io"])
                 ]
                 rules.insert(0, {"domain_suffix": list(dict.fromkeys(suffixes + ["chatgpt.com"])), "outbound": tag})
         sb_cfg["outbounds"] = outs

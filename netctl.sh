@@ -111,7 +111,7 @@ json.dump(data, open("/etc/netctl/nodes.json", "w"), indent=2)
     read -p "SOCKS5 端口 (直接回车默认 40000): " ob_port
     [ -z "$ob_port" ] && ob_port="40000"
     echo "选择路由分流策略:"
-    echo "  1) 按受限域名分流 (仅 OpenAI/ChatGPT/Netflix/Google/ipinfo 走该出站，其余直连)"
+    echo "  1) 按受限域名分流 (仅 muse.ai/OpenAI/Netflix/Google/ipinfo 走该出站，其余直连)"
     echo "  2) 全局接管模式 (所有代理流量默认走该出站)"
     read -p "请选择 [1-2] (直接回车默认 1): " ob_mode_num
     [ "$ob_mode_num" == "2" ] && ob_mode="global" || ob_mode="split"
@@ -128,7 +128,7 @@ outs.append({
     "address": addr,
     "port": port,
     "mode": mode,
-    "domains": ["geosite:openai", "geosite:netflix", "geosite:google", "domain:ipinfo.io"]
+    "domains": ["domain:muse.ai", "geosite:openai", "geosite:netflix", "geosite:google", "domain:ipinfo.io"]
 })
 data["socks_outbounds"] = outs
 with open("/etc/netctl/nodes.json", "w", encoding="utf-8") as f:
@@ -141,6 +141,59 @@ PYOB
   fi
 }
 
+manage_bbr() {
+  echo "----------------------------------------------------------"
+  echo "TCP BBR 拥塞控制加速管理:"
+  echo "  1) 查看当前 BBR 运行状态与内核参数"
+  echo "  2) 启用 BBR 加速 (fq + bbr，持久化生效)"
+  echo "  3) 禁用 BBR 加速 (恢复默认 cubic)"
+  read -p "请选择 [1-3] (直接回车取消): " bbr_act
+  [ -z "$bbr_act" ] && return
+
+  case "$bbr_act" in
+    1)
+      local cc qdisc mod_loaded
+      cc=$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null)
+      qdisc=$(sysctl -n net.core.default_qdisc 2>/dev/null)
+      mod_loaded=$(lsmod | grep -q "^tcp_bbr" && echo "已加载 (tcp_bbr)" || echo "未加载或已编译进内核")
+      echo "----------------------------------------------------------"
+      echo "  当前内核版本   : $(uname -r)"
+      echo "  拥塞控制算法   : ${cc:-未知}"
+      echo "  默认队列调度器 : ${qdisc:-未知}"
+      echo "  BBR 内核模块   : ${mod_loaded}"
+      if [ "$cc" == "bbr" ]; then
+        echo -e "  综合状态       : \033[32mBBR 加速已启用并生效\033[0m"
+      else
+        echo -e "  综合状态       : \033[33mBBR 未启用 (当前为 ${cc})\033[0m"
+      fi
+      ;;
+    2)
+      modprobe tcp_bbr 2>/dev/null || true
+      cat << 'BBRCONF' > /etc/sysctl.d/99-bbr.conf
+net.core.default_qdisc=fq
+net.ipv4.tcp_congestion_control=bbr
+BBRCONF
+      sed -i '/net.core.default_qdisc/d;/net.ipv4.tcp_congestion_control/d' /etc/sysctl.conf 2>/dev/null || true
+      sysctl --system >/dev/null 2>&1
+      if [ "$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null)" == "bbr" ]; then
+        echo -e "\033[32mBBR 加速已成功启用！(算法: bbr, 队列: fq，重启后依然有效)\033[0m"
+      else
+        echo -e "\033[31mBBR 启用失败，请检查当前 Linux 内核版本是否 >= 4.9。\033[0m"
+      fi
+      ;;
+    3)
+      rm -f /etc/sysctl.d/99-bbr.conf
+      sed -i '/net.core.default_qdisc/d;/net.ipv4.tcp_congestion_control/d' /etc/sysctl.conf 2>/dev/null || true
+      sysctl -w net.core.default_qdisc=pfifo_fast >/dev/null 2>&1 || true
+      sysctl -w net.ipv4.tcp_congestion_control=cubic >/dev/null 2>&1 || true
+      echo -e "\033[33m已禁用 BBR 加速，恢复为系统默认拥塞控制 ($(sysctl -n net.ipv4.tcp_congestion_control))。\033[0m"
+      ;;
+    *)
+      echo "无效选择"
+      ;;
+  esac
+}
+
 update_self() {
   if [ -z "$REPO_RAW" ]; then
     echo "未配置 GitHub 仓库地址，跳过脚本自更新。"
@@ -149,7 +202,7 @@ update_self() {
   echo "正在从 GitHub 仓库拉取最新控制台脚本..."
   curl -fsSL "${REPO_RAW}/engine.py" -o /etc/netctl/engine.py
   curl -fsSL "${REPO_RAW}/netctl.sh" -o /usr/local/bin/netctl
-  chmod +x /usr/local/bin/netctl
+  chmod +x /usr/local/bin/netctl /etc/netctl/engine.py
   python3 /etc/netctl/engine.py rebuild
   systemctl restart xray sing-box
   echo -e "\033[32mCLI 管理控制台脚本已更新至仓库最新版本！\033[0m"
@@ -176,12 +229,19 @@ while true; do
   SB_VER=$(cat /etc/netctl/singbox.ver 2>/dev/null)
   XR_MEM=$(ps -C xray -o rss= 2>/dev/null | awk '{printf "%.1fMB", $1/1024}')
   SB_MEM=$(ps -C sing-box -o rss= 2>/dev/null | awk '{printf "%.1fMB", $1/1024}')
+  BBR_CC=$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null)
+  if [ "$BBR_CC" == "bbr" ]; then
+    BBR_LABEL="\033[32m已启用 (bbr)\033[0m"
+  else
+    BBR_LABEL="\033[33m未启用 (${BBR_CC:-unknown})\033[0m"
+  fi
 
   echo "=========================================================="
   echo "       双核网络节点 CLI 控制台 (Xray + sing-box)"
   echo "=========================================================="
   echo -e " Xray-core (${XR_VER}): \033[32m${XR_ST}\033[0m [内存: ${XR_MEM:-0MB}]"
   echo -e " sing-box  (${SB_VER}): \033[32m${SB_ST}\033[0m [内存: ${SB_MEM:-0MB}]"
+  echo -e " TCP BBR 加速状态    : ${BBR_LABEL}"
   echo "----------------------------------------------------------"
   echo "  1. 查看所有已建节点列表"
   echo "  2. 新增节点 (Reality / Hysteria2 / SS-2022)"
@@ -194,9 +254,10 @@ while true; do
   echo "  9. 重启双内核服务 / 查看最近错误日志"
   echo " 10. 彻底卸载所有组件与配置"
   echo " 11. 管理 SOCKS5 出站分流 (WARP 127.0.0.1:40000)"
+  echo " 12. TCP BBR 加速管理 (查看状态 / 启用 / 禁用)"
   echo "  0. 退出控制台"
   echo "=========================================================="
-  read -p "请输入操作序号 [0-11]: " choice
+  read -p "请输入操作序号 [0-12]: " choice
 
   case "$choice" in
     1) python3 /etc/netctl/engine.py list; read -p "按回车键返回..." ;;
@@ -240,6 +301,7 @@ while true; do
       ;;
     10) uninstall_all ;;
     11) manage_outbound; read -p "按回车键返回..." ;;
+    12) manage_bbr; read -p "按回车键返回..." ;;
     0) exit 0 ;;
     *) echo "无效选择"; sleep 1 ;;
   esac

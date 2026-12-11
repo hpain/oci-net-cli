@@ -69,6 +69,78 @@ PYADD
   echo -e "\033[32m节点 [${tag}] 创建成功并已生效！(端口: ${port})\033[0m"
 }
 
+manage_outbound() {
+  echo "----------------------------------------------------------"
+  echo "SOCKS5 出站管理 (用于接入 WARP WireProxy 或外部落地代理):"
+  echo "  1) 添加 / 更新 SOCKS5 出站 (默认 127.0.0.1:40000)"
+  echo "  2) 查看当前已配置的 SOCKS5 出站"
+  echo "  3) 删除所有 SOCKS5 出站并恢复原生直连"
+  read -p "请选择 [1-3] (直接回车取消): " ob_act
+  [ -z "$ob_act" ] && return
+
+  if [ "$ob_act" == "2" ]; then
+    python3 -c '
+import json
+data = json.load(open("/etc/netctl/nodes.json"))
+outs = data.get("socks_outbounds", [])
+print("当前出站列表:" if outs else "暂无自定义 SOCKS5 出站")
+for o in outs:
+    print("  - Tag: {} | 地址: {}:{} | 模式: {}".format(o.get("tag"), o.get("address"), o.get("port"), o.get("mode")))
+'
+    return
+  fi
+
+  if [ "$ob_act" == "3" ]; then
+    python3 -c '
+import json
+data = json.load(open("/etc/netctl/nodes.json"))
+data.pop("socks_outbounds", None)
+json.dump(data, open("/etc/netctl/nodes.json", "w"), indent=2)
+'
+    python3 /etc/netctl/engine.py rebuild
+    systemctl restart xray sing-box
+    echo -e "\033[32m已移除自定义 SOCKS5 出站并恢复双内核原生直连！\033[0m"
+    return
+  fi
+
+  if [ "$ob_act" == "1" ]; then
+    read -p "出站标识 Tag (直接回车默认 warp-socks): " ob_tag
+    [ -z "$ob_tag" ] && ob_tag="warp-socks"
+    read -p "SOCKS5 监听地址 (直接回车默认 127.0.0.1): " ob_addr
+    [ -z "$ob_addr" ] && ob_addr="127.0.0.1"
+    read -p "SOCKS5 端口 (直接回车默认 40000): " ob_port
+    [ -z "$ob_port" ] && ob_port="40000"
+    echo "选择路由分流策略:"
+    echo "  1) 按受限域名分流 (仅 OpenAI/ChatGPT/Netflix/Google/ipinfo 走该出站，其余直连)"
+    echo "  2) 全局接管模式 (所有代理流量默认走该出站)"
+    read -p "请选择 [1-2] (直接回车默认 1): " ob_mode_num
+    [ "$ob_mode_num" == "2" ] && ob_mode="global" || ob_mode="split"
+
+    python3 - "$ob_tag" "$ob_addr" "$ob_port" "$ob_mode" << 'PYOB'
+import sys, json
+tag, addr, port, mode = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
+with open("/etc/netctl/nodes.json", "r", encoding="utf-8") as f:
+    data = json.load(f)
+
+outs = [o for o in data.get("socks_outbounds", []) if o.get("tag") != tag]
+outs.append({
+    "tag": tag,
+    "address": addr,
+    "port": port,
+    "mode": mode,
+    "domains": ["geosite:openai", "geosite:netflix", "geosite:google", "domain:ipinfo.io"]
+})
+data["socks_outbounds"] = outs
+with open("/etc/netctl/nodes.json", "w", encoding="utf-8") as f:
+    json.dump(data, f, indent=2, ensure_ascii=False)
+PYOB
+
+    python3 /etc/netctl/engine.py rebuild
+    systemctl restart xray sing-box
+    echo -e "\033[32mSOCKS5 出站 [${ob_tag} -> ${ob_addr}:${ob_port}] (${ob_mode}) 已添加并重启生效！\033[0m"
+  fi
+}
+
 update_self() {
   if [ -z "$REPO_RAW" ]; then
     echo "未配置 GitHub 仓库地址，跳过脚本自更新。"
@@ -121,9 +193,10 @@ while true; do
   echo "  8. 一键从 GitHub 仓库更新本 CLI 管理脚本"
   echo "  9. 重启双内核服务 / 查看最近错误日志"
   echo " 10. 彻底卸载所有组件与配置"
+  echo " 11. 管理 SOCKS5 出站分流 (WARP 127.0.0.1:40000)"
   echo "  0. 退出控制台"
   echo "=========================================================="
-  read -p "请输入操作序号 [0-10]: " choice
+  read -p "请输入操作序号 [0-11]: " choice
 
   case "$choice" in
     1) python3 /etc/netctl/engine.py list; read -p "按回车键返回..." ;;
@@ -166,6 +239,7 @@ while true; do
       read -p "按回车键返回..."
       ;;
     10) uninstall_all ;;
+    11) manage_outbound; read -p "按回车键返回..." ;;
     0) exit 0 ;;
     *) echo "无效选择"; sleep 1 ;;
   esac

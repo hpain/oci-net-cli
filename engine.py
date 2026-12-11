@@ -18,20 +18,77 @@ def get_server_ip():
     return "127.0.0.1"
 
 
-def load_nodes():
+def load_data():
     if not os.path.exists(NODES_FILE):
-        return []
-    with open(NODES_FILE, "r") as f:
-        return json.load(f).get("nodes", [])
+        return {"nodes": []}
+    with open(NODES_FILE, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def load_nodes():
+    return load_data().get("nodes", [])
 
 
 def save_nodes(nodes):
-    with open(NODES_FILE, "w") as f:
-        json.dump({"nodes": nodes}, f, indent=2)
+    data = load_data()
+    data["nodes"] = nodes
+    with open(NODES_FILE, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+
+
+def apply_socks_outbounds(data, xray_cfg=None, sb_cfg=None):
+    socks_list = data.get("socks_outbounds", [])
+    if not socks_list:
+        return
+    if xray_cfg is not None:
+        outs = xray_cfg.setdefault("outbounds", [])
+        routing = xray_cfg.setdefault("routing", {})
+        routing.setdefault("domainStrategy", "IPIfNonMatch")
+        rules = routing.setdefault("rules", [])
+        for s in socks_list:
+            tag, addr, port, mode = s["tag"], s["address"], int(s["port"]), s.get("mode", "split")
+            outs = [o for o in outs if o.get("tag") != tag]
+            obj = {"tag": tag, "protocol": "socks", "settings": {"servers": [{"address": addr, "port": port}]}}
+            if mode == "global":
+                outs.insert(0, obj)
+            else:
+                outs.append(obj)
+                rules = [r for r in rules if r.get("outboundTag") != tag]
+                rules.insert(0, {
+                    "type": "field",
+                    "domain": s.get("domains", ["geosite:openai", "geosite:netflix", "geosite:google", "domain:ipinfo.io"]),
+                    "outboundTag": tag
+                })
+        xray_cfg["outbounds"] = outs
+        routing["rules"] = rules
+
+    if sb_cfg is not None:
+        outs = sb_cfg.setdefault("outbounds", [])
+        route = sb_cfg.setdefault("route", {})
+        rules = route.setdefault("rules", [])
+        for s in socks_list:
+            tag, addr, port, mode = s["tag"], s["address"], int(s["port"]), s.get("mode", "split")
+            outs = [o for o in outs if o.get("tag") != tag]
+            outs.append({"type": "socks", "tag": tag, "server": addr, "server_port": port})
+            if mode == "global":
+                route["final"] = tag
+            else:
+                rules = [r for r in rules if r.get("outbound") != tag]
+                suffixes = [
+                    d.replace("domain:", "")
+                     .replace("geosite:openai", "openai.com")
+                     .replace("geosite:netflix", "netflix.com")
+                     .replace("geosite:google", "google.com")
+                    for d in s.get("domains", ["openai.com", "chatgpt.com", "netflix.com", "google.com", "ipinfo.io"])
+                ]
+                rules.insert(0, {"domain_suffix": list(dict.fromkeys(suffixes + ["chatgpt.com"])), "outbound": tag})
+        sb_cfg["outbounds"] = outs
+        route["rules"] = rules
 
 
 def rebuild_configs():
-    nodes = load_nodes()
+    data = load_data()
+    nodes = data.get("nodes", [])
     xray_inbounds = [{
         "listen": "127.0.0.1",
         "port": 10085,
@@ -124,7 +181,8 @@ def rebuild_configs():
         "outbounds": [{"protocol": "freedom", "tag": "direct"}, {"protocol": "blackhole", "tag": "block"}],
         "routing": {"rules": xray_rules}
     }
-    with open(XRAY_CFG, "w") as f:
+    apply_socks_outbounds(data, xray_cfg=xray_full)
+    with open(XRAY_CFG, "w", encoding="utf-8") as f:
         json.dump(xray_full, f, indent=2)
 
     sb_full = {
@@ -133,7 +191,8 @@ def rebuild_configs():
         "inbounds": sb_inbounds,
         "outbounds": [{"type": "direct", "tag": "direct"}]
     }
-    with open(SB_CFG, "w") as f:
+    apply_socks_outbounds(data, sb_cfg=sb_full)
+    with open(SB_CFG, "w", encoding="utf-8") as f:
         json.dump(sb_full, f, indent=2)
 
 

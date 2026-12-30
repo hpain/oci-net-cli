@@ -8,7 +8,15 @@ open_port() {
   if command -v ufw >/dev/null 2>&1 && ufw status | grep -q "Status: active"; then
     ufw allow ${PORT}/${PROTO} >/dev/null 2>&1
   fi
-  iptables -I INPUT -p ${PROTO} --dport ${PORT} -j ACCEPT 2>/dev/null || true
+  if command -v iptables >/dev/null 2>&1; then
+    iptables -C INPUT -p ${PROTO} --dport ${PORT} -j ACCEPT 2>/dev/null || \
+      iptables -I INPUT 1 -p ${PROTO} --dport ${PORT} -j ACCEPT 2>/dev/null || true
+    if command -v netfilter-persistent >/dev/null 2>&1; then
+      netfilter-persistent save >/dev/null 2>&1 || true
+    elif [ -d /etc/iptables ]; then
+      iptables-save > /etc/iptables/rules.v4 2>/dev/null || true
+    fi
+  fi
 }
 
 add_node() {
